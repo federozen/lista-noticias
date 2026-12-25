@@ -21,6 +21,8 @@ from datetime import datetime
 import anthropic
 import random
 import math
+import hmac
+import time
 
 # ─── CONFIG ──────────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -81,6 +83,39 @@ html, body, [class*="css"] {
 </style>
 """, unsafe_allow_html=True)
 
+
+# ─── ACCESO ──────────────────────────────────────────────────────────────────
+# La app usa claves pagas y escribe en la planilla: sin contraseña no se abre.
+# Se define en los Secrets de Streamlit como APP_PASSWORD. Si falta, queda cerrada.
+def _secreto(nombre: str) -> str:
+    try:
+        return str(st.secrets.get(nombre, "") or "").strip()
+    except Exception:
+        return ""
+
+
+def _pedir_acceso():
+    if st.session_state.get("acceso_ok"):
+        return
+    st.title("📡 Monitor Deportivo Pro")
+    esperada = _secreto("APP_PASSWORD")
+    if not esperada:
+        st.error("Falta definir la contraseña de acceso. En Streamlit: Settings → Secrets, "
+                 "agregá una línea APP_PASSWORD con la contraseña que elijas.")
+        st.stop()
+    with st.form("acceso"):
+        escrita = st.text_input("Contraseña", type="password")
+        entrar = st.form_submit_button("Entrar", type="primary")
+    if entrar:
+        if hmac.compare_digest(escrita.strip().encode("utf-8"), esperada.encode("utf-8")):
+            st.session_state["acceso_ok"] = True
+            st.rerun()
+        time.sleep(1)   # frena los intentos seguidos
+        st.error("Contraseña incorrecta.")
+    st.stop()
+
+
+_pedir_acceso()
 
 # ─── NÚCLEO COMPARTIDO (scraping, clustering, agenda) ────────────────────────
 from monitor_core import *          # noqa: F401,F403
@@ -243,25 +278,21 @@ with st.sidebar:
     st.markdown(f"**{len(TODAS_FUENTES)} medios** · {len(FUENTES_NAC)} nac + {len(FUENTES_INT)} int")
     st.divider()
 
-    try:
-        _default_key = st.secrets.get("ANTHROPIC_API_KEY", "")
-        sheets_memoria.configure(
-            st.secrets.get("GOOGLE_SERVICE_ACCOUNT_JSON", ""),
-            st.secrets.get("SHEET_ID", ""),
-        )
-    except Exception:
-        _default_key = ""
+    sheets_memoria.configure(_secreto("GOOGLE_SERVICE_ACCOUNT_JSON"), _secreto("SHEET_ID"))
     if sheets_memoria.disponible():
         st.caption(f"🧠 Memoria: [planilla conectada]({sheets_memoria.url_planilla()})")
     else:
         st.caption("🧠 Memoria: no configurada (momentum solo por sesión)")
-    api_key = st.text_input(
+    # La clave de los Secrets NUNCA se pone como valor del campo: lo que va en un campo
+    # viaja al navegador, aunque se vea con puntitos. Lo que se pegue vale para esta sesion.
+    _clave_pegada = st.text_input(
         "🔑 Anthropic API Key",
         type="password",
-        value=_default_key,
-        placeholder="sk-ant-api03-...",
-        help="Se puede dejar en Secrets de Streamlit (ANTHROPIC_API_KEY). Los feeds cargan sin key.",
+        key="clave_claude",
+        placeholder="✅ cargada en Secrets" if _secreto("ANTHROPIC_API_KEY") else "sin clave",
+        help="Se deja en Secrets de Streamlit (ANTHROPIC_API_KEY). Los feeds cargan sin clave.",
     )
+    api_key = (_clave_pegada or "").strip() or _secreto("ANTHROPIC_API_KEY")
 
     st.divider()
 
